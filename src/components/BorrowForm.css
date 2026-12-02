@@ -31,6 +31,13 @@ h3 { margin-bottom: 20px; display: flex; align-items: center; gap: 10px; color: 
     box-sizing: border-box; 
 }
 .full-width { padding-left: 12px; }
+.store-id-readonly {
+    background: #f1f5f9;
+    color: var(--text-main);
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    cursor: default;
+}
 
 .suggestions {
     position: absolute;

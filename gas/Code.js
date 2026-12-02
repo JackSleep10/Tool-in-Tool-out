@@ -4,15 +4,24 @@
  * Deploy as Web App -> Execute as: Me -> Who has access: Anyone
  */
 
+const READ_ONLY_GET_ACTIONS = ['GET_ALL_DATA', 'GET_FULL_HISTORY', 'AUTH_STATUS'];
+
 function doGet(e) {
-  // If we have an action parameter, treat it as an API call
-  if (e.parameter.action) {
-     return handleRequest(e);
+  // If we have an action parameter, allow read-only API calls only
+  if (e && e.parameter && e.parameter.action) {
+    if (READ_ONLY_GET_ACTIONS.indexOf(e.parameter.action) === -1) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: 'error',
+        data: null,
+        message: 'Write actions require POST'
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+    return handleRequest(e);
   }
   // Otherwise, serve the HTML page (Frontend)
   return HtmlService.createHtmlOutputFromFile('index')
       .setTitle('GSE Store Management')
-      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL) // Optional: Allow iframe
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT)
       .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
@@ -31,6 +40,34 @@ function processRequest(action, payload) {
   var reqPayload = payload || {};
 
   try {
+    if (action === 'AUTH_LOGIN') {
+      result.data = handleAuthLogin(reqPayload);
+      return result;
+    }
+    if (action === 'AUTH_LOGOUT') {
+      result.data = handleAuthLogout(reqPayload);
+      return result;
+    }
+    if (action === 'AUTH_STATUS') {
+      var statusSess = verifyAuthToken(reqPayload.auth_token);
+      result.data = {
+        auth_required: true,
+        authenticated: !!statusSess,
+        store_id: statusSess ? statusSess.store_id : null
+      };
+      return result;
+    }
+
+    var session = verifyAuthToken(reqPayload.auth_token);
+    if (!session) {
+      return {
+        status: 'error',
+        code: 'AUTH_REQUIRED',
+        data: null,
+        message: 'กรุณาเข้าสู่ระบบด้วยรหัส Store ID'
+      };
+    }
+
     if (WRITE_ACTIONS.indexOf(action) !== -1) {
       lock = LockService.getScriptLock();
       if (!lock.tryLock(LOCK_TIMEOUT_MS)) {
@@ -50,19 +87,19 @@ function processRequest(action, payload) {
         result.data = getFullHistoryData();
         break;
       case 'BORROW':
-        result.data = addTransaction(reqPayload, 'BORROW');
+        result.data = addTransaction(reqPayload, 'BORROW', session.store_id);
         break;
       case 'RETURN':
-        result.data = addTransaction(reqPayload, 'RETURN');
+        result.data = addTransaction(reqPayload, 'RETURN', session.store_id);
         break;
       case 'BATCH_TRANSACTIONS':
-        result.data = addBatchTransactions(reqPayload.transactions);
+        result.data = addBatchTransactions(reqPayload.transactions, session.store_id);
         break;
       case 'MARK_UNSERVICEABLE':
-        result.data = markToolServiceability(reqPayload, 'UNSERVICEABLE');
+        result.data = markToolServiceability(reqPayload, 'UNSERVICEABLE', false, session.store_id);
         break;
       case 'MARK_SERVICEABLE':
-        result.data = markToolServiceability(reqPayload, 'SERVICEABLE');
+        result.data = markToolServiceability(reqPayload, 'SERVICEABLE', false, session.store_id);
         break;
       default:
         result.status = 'error';
@@ -111,6 +148,9 @@ function handleRequest(e) {
       action = data.action || action;
       payload = data;
     }
+    if (e && e.parameter && e.parameter.auth_token && !payload.auth_token) {
+      payload.auth_token = e.parameter.auth_token;
+    }
 
     result = processRequest(action, payload);
   } catch (err) {
@@ -133,12 +173,15 @@ function apiRequest(action, payload) {
 }
 
 // --- Database Helpers ---
-// Hardcode Spreadsheet ID
+// Default Spreadsheet ID (can be overridden via ScriptProperties 'SHEET_ID')
 const SHEET_ID = '1I71IPC0Sb-PI9zNIcxsJ4ifVqggHXU3xeE2Of6Q4OXc';
 
 function getSpreadsheet() {
   try {
-    return SpreadsheetApp.openById(SHEET_ID);
+    var propId = (typeof PropertiesService !== 'undefined')
+      ? PropertiesService.getScriptProperties().getProperty('SHEET_ID')
+      : null;
+    return SpreadsheetApp.openById(propId || SHEET_ID);
   } catch (e) {
     return SpreadsheetApp.getActiveSpreadsheet();
   }
@@ -226,6 +269,120 @@ function computeOutstanding(allTx) {
   return { outstandingList: outstandingList, returnToBorrowMap: returnToBorrowMap };
 }
 
+// --- Store ID Auth Helpers ---
+const DEFAULT_ALLOWED_STORE_IDS = ['TL186205', 'TL248005', 'TL248006', 'TL248007', 'TL260005', 'TL260006'];
+const AUTH_TOKEN_TTL_SEC = 21600; // 6 hours (GAS CacheService max)
+const AUTH_SLIDE_AFTER_MS = 3600000; // Refresh session TTL after 1 hour of activity
+const AUTH_RATE_LIMIT_MAX = 10;
+const AUTH_RATE_LIMIT_WINDOW_SEC = 60;
+const AUTH_TOKEN_PREFIX = 'auth_tok_';
+const AUTH_RATE_KEY = 'auth_fail_count_v1';
+
+function getAllowedStoreIdsMap() {
+  var list = DEFAULT_ALLOWED_STORE_IDS;
+  try {
+    if (typeof PropertiesService !== 'undefined') {
+      var raw = PropertiesService.getScriptProperties().getProperty('ALLOWED_STORE_IDS');
+      if (raw && raw.trim()) {
+        var custom = raw.split(',').map(function(s) {
+          return s.trim().toUpperCase();
+        }).filter(Boolean);
+        if (custom.length > 0) list = custom;
+      }
+    }
+  } catch (e) {
+    // Fallback to default allowlist
+  }
+  var map = {};
+  for (var i = 0; i < list.length; i++) {
+    map[list[i]] = list[i];
+  }
+  return map;
+}
+
+function handleAuthLogin(payload) {
+  var cache = typeof CacheService !== 'undefined' ? CacheService.getScriptCache() : null;
+  if (cache) {
+    var failRaw = cache.get(AUTH_RATE_KEY);
+    if (failRaw && Number(failRaw) >= AUTH_RATE_LIMIT_MAX) {
+      throw new Error('กรอกรหัสผิดเกินจำนวนที่กำหนด กรุณารอ 1 นาทีแล้วลองใหม่');
+    }
+  }
+
+  var candidate = (payload && payload.store_id !== undefined && payload.store_id !== null ? payload.store_id : '')
+    .toString()
+    .trim()
+    .toUpperCase();
+  var allowedMap = getAllowedStoreIdsMap();
+
+  if (!candidate || !allowedMap[candidate]) {
+    if (cache) {
+      var prev = Number(cache.get(AUTH_RATE_KEY) || 0);
+      cache.put(AUTH_RATE_KEY, String(prev + 1), AUTH_RATE_LIMIT_WINDOW_SEC);
+    }
+    throw new Error('รหัส Store ID ไม่ถูกต้อง หรือไม่มีสิทธิ์เข้าใช้งาน');
+  }
+
+  if (cache && typeof cache.remove === 'function') {
+    cache.remove(AUTH_RATE_KEY);
+  }
+
+  var token = Utilities.getUuid() + '-' + Utilities.getUuid();
+  var now = Date.now();
+  if (cache) {
+    cache.put(AUTH_TOKEN_PREFIX + token, JSON.stringify({
+      store_id: candidate,
+      issued_at: now
+    }), AUTH_TOKEN_TTL_SEC);
+  }
+
+  return {
+    token: token,
+    store_id: candidate,
+    expires_at: new Date(now + AUTH_TOKEN_TTL_SEC * 1000).toISOString()
+  };
+}
+
+function handleAuthLogout(payload) {
+  try {
+    if (payload && payload.auth_token && typeof CacheService !== 'undefined') {
+      var cache = CacheService.getScriptCache();
+      if (typeof cache.remove === 'function') {
+        cache.remove(AUTH_TOKEN_PREFIX + String(payload.auth_token));
+      }
+    }
+  } catch (e) {
+    // Non-fatal
+  }
+  return { status: 'logged_out' };
+}
+
+function verifyAuthToken(token) {
+  try {
+    if (!token || typeof token !== 'string') return null;
+    if (typeof CacheService === 'undefined') return null;
+    var cache = CacheService.getScriptCache();
+    var raw = cache.get(AUTH_TOKEN_PREFIX + token);
+    if (!raw) return null;
+
+    var parsed = JSON.parse(raw);
+    if (!parsed || !parsed.store_id) return null;
+    var allowedMap = getAllowedStoreIdsMap();
+    if (!allowedMap[parsed.store_id]) return null;
+
+    var now = Date.now();
+    if (now - Number(parsed.issued_at || 0) >= AUTH_SLIDE_AFTER_MS) {
+      cache.put(AUTH_TOKEN_PREFIX + token, JSON.stringify({
+        store_id: parsed.store_id,
+        issued_at: now
+      }), AUTH_TOKEN_TTL_SEC);
+    }
+    return { store_id: parsed.store_id };
+  } catch (e) {
+    return null;
+  }
+}
+
 // --- Cache Helpers (M1 & O(1) Guard Caches) ---
 const DATA_CACHE_TTL_SEC = 60;
 const GUARD_CACHE_TTL_SEC = 300;
@@ -234,6 +391,7 @@ const CACHE_MAX_CHUNKS = 200;
 const CACHE_VERSION_PROP = 'DATA_CACHE_VER';
 const TOOLS_CACHE_VER_PROP = 'TOOLS_CACHE_VER';
 const OUTSTANDING_STATE_KEY = 'outstanding_state_v1';
+const EMP_INDEX_CACHE_KEY = 'emp_index_v1';
 
 function getVersionedProp(propName) {
   try {
@@ -276,48 +434,58 @@ function invalidateToolsCache() {
   bumpVersionedProp(TOOLS_CACHE_VER_PROP);
 }
 
-function buildUnserviceableMapFromToolsList(tools) {
+function buildToolsIndexFromList(tools) {
+  var validIds = {};
   var usMap = {};
-  if (!tools || !tools.length) return usMap;
+  if (!tools || !tools.length) return { validIds: validIds, usMap: usMap };
   for (var i = 0; i < tools.length; i++) {
     var t = tools[i];
     if (!t) continue;
     var tid = normalizeId(t.id);
+    if (!tid) continue;
+    validIds[tid] = true;
     var stat = (t.serviceability_status || '').toString().toUpperCase().trim();
-    if (tid && stat === 'UNSERVICEABLE') {
+    if (stat === 'UNSERVICEABLE') {
       usMap[tid] = true;
     }
   }
-  return usMap;
+  return { validIds: validIds, usMap: usMap };
 }
 
-function saveUnserviceableMapCache(usMap, ver) {
+function saveToolsIndexCache(toolsIndex, ver) {
   try {
     if (typeof CacheService === 'undefined') return;
     var cacheVer = ver || getToolsCacheVersion();
-    CacheService.getScriptCache().put('us_map_v' + cacheVer, JSON.stringify(usMap || {}), GUARD_CACHE_TTL_SEC);
+    CacheService.getScriptCache().put(
+      'tools_index_v' + cacheVer,
+      JSON.stringify(toolsIndex || { validIds: {}, usMap: {} }),
+      GUARD_CACHE_TTL_SEC
+    );
   } catch (e) {
     // Non-fatal: next request rebuilds from Tools sheet
   }
 }
 
-function getUnserviceableMap(ss) {
+function getToolsIndex(ss, forceRefresh) {
   var ver = getToolsCacheVersion();
-  var cacheKey = 'us_map_v' + ver;
-  try {
-    if (typeof CacheService !== 'undefined') {
-      var cachedStr = CacheService.getScriptCache().get(cacheKey);
-      if (cachedStr) {
-        var parsed = JSON.parse(cachedStr);
-        if (parsed && typeof parsed === 'object') {
-          return parsed;
+  var cacheKey = 'tools_index_v' + ver;
+  if (!forceRefresh) {
+    try {
+      if (typeof CacheService !== 'undefined') {
+        var cachedStr = CacheService.getScriptCache().get(cacheKey);
+        if (cachedStr) {
+          var parsed = JSON.parse(cachedStr);
+          if (parsed && parsed.validIds && parsed.usMap) {
+            return { index: parsed, fromCache: true };
+          }
         }
       }
+    } catch (e) {
+      // Fall through to sheet read
     }
-  } catch (e) {
-    // Fall through to sheet read
   }
 
+  var validIds = {};
   var usMap = {};
   var toolsSheet = ss.getSheetByName('Tools');
   if (toolsSheet) {
@@ -328,19 +496,88 @@ function getUnserviceableMap(ss) {
       });
       var idCol = tHeaders.indexOf('id');
       var statCol = tHeaders.indexOf('serviceability_status');
-      if (idCol !== -1 && statCol !== -1) {
+      if (idCol !== -1) {
         for (var i = 1; i < toolsData.length; i++) {
           var tid = normalizeId(toolsData[i][idCol]);
-          var stat = (toolsData[i][statCol] || '').toString().toUpperCase().trim();
-          if (tid && stat === 'UNSERVICEABLE') {
-            usMap[tid] = true;
+          if (!tid) continue;
+          validIds[tid] = true;
+          if (statCol !== -1) {
+            var stat = (toolsData[i][statCol] || '').toString().toUpperCase().trim();
+            if (stat === 'UNSERVICEABLE') {
+              usMap[tid] = true;
+            }
           }
         }
       }
     }
   }
-  saveUnserviceableMapCache(usMap, ver);
-  return usMap;
+  var index = { validIds: validIds, usMap: usMap };
+  saveToolsIndexCache(index, ver);
+  return { index: index, fromCache: false };
+}
+
+function buildEmployeesIndexFromList(employees) {
+  var validIds = {};
+  if (!employees || !employees.length) return { validIds: validIds };
+  for (var i = 0; i < employees.length; i++) {
+    var e = employees[i];
+    if (!e) continue;
+    var eid = normalizeId(e.id);
+    if (eid) validIds[eid] = true;
+  }
+  return { validIds: validIds };
+}
+
+function saveEmployeesIndexCache(empIndex) {
+  try {
+    if (typeof CacheService === 'undefined') return;
+    CacheService.getScriptCache().put(
+      EMP_INDEX_CACHE_KEY,
+      JSON.stringify(empIndex || { validIds: {} }),
+      GUARD_CACHE_TTL_SEC
+    );
+  } catch (e) {
+    // Non-fatal
+  }
+}
+
+function getEmployeesIndex(ss, forceRefresh) {
+  if (!forceRefresh) {
+    try {
+      if (typeof CacheService !== 'undefined') {
+        var cachedStr = CacheService.getScriptCache().get(EMP_INDEX_CACHE_KEY);
+        if (cachedStr) {
+          var parsed = JSON.parse(cachedStr);
+          if (parsed && parsed.validIds) {
+            return { index: parsed, fromCache: true };
+          }
+        }
+      }
+    } catch (e) {
+      // Fall through to sheet read
+    }
+  }
+
+  var validIds = {};
+  var empSheet = ss.getSheetByName('Employees');
+  if (empSheet) {
+    var empData = empSheet.getDataRange().getValues();
+    if (empData.length > 0) {
+      var eHeaders = empData[0].map(function(h) {
+        return (h === null || h === undefined ? '' : h).toString().trim().toLowerCase();
+      });
+      var idCol = eHeaders.indexOf('id');
+      if (idCol !== -1) {
+        for (var i = 1; i < empData.length; i++) {
+          var eid = normalizeId(empData[i][idCol]);
+          if (eid) validIds[eid] = true;
+        }
+      }
+    }
+  }
+  var index = { validIds: validIds };
+  saveEmployeesIndexCache(index);
+  return { index: index, fromCache: false };
 }
 
 function toMinimalOutstandingItem(tx) {
@@ -422,9 +659,24 @@ function saveOutstandingState(lastRow, lastRowId, outstandingList) {
   }
 }
 
+function findStrictReturnMatchIndex(outstandingList, tx) {
+  var linkedId = normalizeId(tx.linked_borrow_id);
+  if (linkedId && linkedId !== '-') {
+    return outstandingList.findIndex(function(item) {
+      var itemId = normalizeId(item.id);
+      return itemId !== '' && itemId === linkedId;
+    });
+  }
+  var toolId = normalizeId(tx.tool_id);
+  var empId = normalizeId(tx.employee_id);
+  return outstandingList.findIndex(function(item) {
+    return normalizeId(item.tool_id) === toolId && normalizeId(item.employee_id) === empId;
+  });
+}
+
 /**
  * Validate and apply a batch of transactions onto an outstanding BORROW list.
- * Allows RETURN-then-BORROW in one batch while blocking duplicate borrows.
+ * Allows RETURN-then-BORROW in one batch while blocking duplicate borrows and duplicate/orphan returns.
  */
 function applyTransactionsToOutstanding(baseOutstandingList, txBatch) {
   var list = (baseOutstandingList || []).slice();
@@ -432,10 +684,11 @@ function applyTransactionsToOutstanding(baseOutstandingList, txBatch) {
     var t = txBatch[k];
     if (!t) continue;
     if (t.action === 'RETURN') {
-      var idx = findBorrowMatchIndex(list, t);
-      if (idx !== -1) {
-        list.splice(idx, 1);
+      var idx = findStrictReturnMatchIndex(list, t);
+      if (idx === -1) {
+        throw new Error('อุปกรณ์ "' + (t.tool_name || t.tool_id) + '" ไม่พบรายการค้างส่ง (อาจถูกรับคืนไปแล้ว)');
       }
+      list.splice(idx, 1);
     } else if (t.action === 'BORROW') {
       var key = normalizeId(t.tool_id);
       var existing = null;
@@ -569,8 +822,9 @@ function getAllData(payload) {
   const tools = getSheetData(ss, 'Tools');
 
   if (getToolsCacheVersion() === toolsVerBefore) {
-    saveUnserviceableMapCache(buildUnserviceableMapFromToolsList(tools), toolsVerBefore);
+    saveToolsIndexCache(buildToolsIndexFromList(tools), toolsVerBefore);
   }
+  saveEmployeesIndexCache(buildEmployeesIndexFromList(employees));
 
   if (wantFull) {
     const fullResult = {
@@ -683,14 +937,14 @@ function getSheetData(ss, sheetName) {
   return result;
 }
 
-function addTransaction(data, type) {
+function addTransaction(data, type, sessionStoreId) {
   // Single transactions go through the same validated batch path.
   const tx = Object.assign({}, data, { action: type });
-  const res = addBatchTransactions([tx]);
+  const res = addBatchTransactions([tx], sessionStoreId);
   return { status: 'recorded', id: res.ids[0], transaction: res.transactions[0] };
 }
 
-function addBatchTransactions(transactions) {
+function addBatchTransactions(transactions, sessionStoreId) {
   if (!transactions || !transactions.length) throw new Error('No transactions');
 
   const ss = getSpreadsheet();
@@ -699,6 +953,7 @@ function addBatchTransactions(transactions) {
   const results = [];
   const rows = [];
   const recordedTxs = [];
+  const validatedQtys = [];
 
   // Basic validation
   for (let v = 0; v < transactions.length; v++) {
@@ -708,17 +963,48 @@ function addBatchTransactions(transactions) {
     }
     if (!normalizeId(t.tool_id)) throw new Error('tool_id is required');
     if (!normalizeId(t.employee_id)) throw new Error('employee_id is required');
+
+    const rawQty = t.quantity;
+    const qty = (rawQty === undefined || rawQty === null || rawQty === '') ? 1 : Number(rawQty);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+      throw new Error('จำนวนอุปกรณ์ (quantity) ไม่ถูกต้อง');
+    }
+    validatedQtys.push(qty);
   }
 
   const hasBorrow = transactions.some(function(t) { return t.action === 'BORROW'; });
 
-  // Guard 1: Check UNSERVICEABLE tools (only needed when borrowing; RETURN-only skips Tools sheet)
+  // Guard 1: Check master existence & UNSERVICEABLE tools for BORROW (RETURN-only skips Tools & Employees sheets)
   if (hasBorrow) {
-    const usMap = getUnserviceableMap(ss);
+    var toolsRes = getToolsIndex(ss, false);
+    var needsToolsRefresh = toolsRes.fromCache && transactions.some(function(t) {
+      return t.action === 'BORROW' && !toolsRes.index.validIds[normalizeId(t.tool_id)];
+    });
+    if (needsToolsRefresh) {
+      toolsRes = getToolsIndex(ss, true);
+    }
+
+    var empRes = getEmployeesIndex(ss, false);
+    var needsEmpRefresh = empRes.fromCache && transactions.some(function(t) {
+      return t.action === 'BORROW' && !empRes.index.validIds[normalizeId(t.employee_id)];
+    });
+    if (needsEmpRefresh) {
+      empRes = getEmployeesIndex(ss, true);
+    }
+
     for (let j = 0; j < transactions.length; j++) {
       const t = transactions[j];
-      if (t.action === 'BORROW' && usMap[normalizeId(t.tool_id)]) {
+      if (t.action !== 'BORROW') continue;
+      const tid = normalizeId(t.tool_id);
+      const eid = normalizeId(t.employee_id);
+      if (!toolsRes.index.validIds[tid]) {
+        throw new Error('ไม่พบรหัสอุปกรณ์ "' + t.tool_id + '" ในระบบ');
+      }
+      if (toolsRes.index.usMap[tid]) {
         throw new Error('อุปกรณ์ "' + (t.tool_name || t.tool_id) + '" อยู่ในสถานะชำรุด (U/S) ไม่สามารถเบิกได้');
+      }
+      if (!empRes.index.validIds[eid]) {
+        throw new Error('ไม่พบรหัสพนักงาน "' + t.employee_id + '" ในระบบ');
       }
     }
   }
@@ -726,15 +1012,19 @@ function addBatchTransactions(transactions) {
   const nowDate = new Date();
   const nowIso = nowDate.toISOString();
 
-  transactions.forEach((data) => {
+  transactions.forEach((data, idx) => {
     const uuid = Utilities.getUuid();
     const sToolId = sanitizeCell(data.tool_id);
     const sToolName = sanitizeCell(data.tool_name);
     const sEmpId = sanitizeCell(data.employee_id);
     const sEmpName = sanitizeCell(data.employee_name);
-    const qty = data.quantity || 1;
-    const sIssuer = sanitizeCell(data.staff_issuer || '-');
-    const sReceiver = sanitizeCell(data.staff_receiver || '-');
+    const qty = validatedQtys[idx];
+    const sIssuer = data.action === 'BORROW'
+      ? sanitizeCell(sessionStoreId || data.staff_issuer || '-')
+      : sanitizeCell(data.staff_issuer || '-');
+    const sReceiver = data.action === 'RETURN'
+      ? sanitizeCell(sessionStoreId || data.staff_receiver || '-')
+      : '-';
     const sLinked = sanitizeCell(data.linked_borrow_id || '-');
     const sRemark = sanitizeCell(data.remark || '-');
 
@@ -770,34 +1060,22 @@ function addBatchTransactions(transactions) {
     });
   });
 
-  // Guard 2: a tool that is still borrowed cannot be borrowed again.
-  // Runs under ScriptLock (see processRequest) using O(1) watermark-verified cache with full-sheet fallback.
+  // Guard 2: block duplicate BORROW and duplicate/orphan RETURN under ScriptLock using O(1) watermark-verified cache.
   const watermark = readTransactionsWatermark(sheet);
   const cachedState = getCachedOutstandingState(watermark);
-  let nextOutstandingList = null;
-
-  if (hasBorrow) {
-    const baseList = cachedState
-      ? cachedState.outstandingList
-      : computeOutstanding(getSheetData(ss, 'Transactions')).outstandingList;
-    nextOutstandingList = applyTransactionsToOutstanding(baseList, recordedTxs);
-  } else if (cachedState) {
-    nextOutstandingList = applyTransactionsToOutstanding(cachedState.outstandingList, recordedTxs);
-  }
+  const baseList = cachedState
+    ? cachedState.outstandingList
+    : computeOutstanding(getSheetData(ss, 'Transactions')).outstandingList;
+  const nextOutstandingList = applyTransactionsToOutstanding(baseList, recordedTxs);
 
   // Append all rows at once using getRange & setValues
   sheet.getRange(watermark.lastRow + 1, 1, rows.length, rows[0].length).setValues(rows);
-
-  if (nextOutstandingList !== null) {
-    saveOutstandingState(watermark.lastRow + rows.length, results[results.length - 1], nextOutstandingList);
-  } else {
-    clearOutstandingStateCache();
-  }
+  saveOutstandingState(watermark.lastRow + rows.length, results[results.length - 1], nextOutstandingList);
 
   return { status: 'batch_recorded', count: transactions.length, ids: results, transactions: recordedTxs };
 }
 
-function markToolServiceability(data, status, _retry) {
+function markToolServiceability(data, status, _retry, sessionStoreId) {
   const ss = getSpreadsheet();
   const sheet = ss.getSheetByName('Tools');
   if (!sheet) throw new Error('Tools sheet not found');
@@ -823,7 +1101,7 @@ function markToolServiceability(data, status, _retry) {
     const lastCol = headers.length;
     sheet.getRange(1, lastCol + 1, 1, 4).setValues([['serviceability_status', 'unserviceable_reason', 'unserviceable_date', 'unserviceable_by']]);
     // Re-read headers after adding columns
-    return markToolServiceability(data, status, true);
+    return markToolServiceability(data, status, true, sessionStoreId);
   }
 
   // Ensure all serviceability columns exist
@@ -843,10 +1121,32 @@ function markToolServiceability(data, status, _retry) {
 
   if (rowIndex === -1) throw new Error('Tool not found: ' + data.tool_id);
 
+  // Guard: do not mark a tool UNSERVICEABLE while it is currently borrowed
+  if (status === 'UNSERVICEABLE') {
+    const txSheet = ss.getSheetByName('Transactions');
+    if (txSheet) {
+      const watermark = readTransactionsWatermark(txSheet);
+      const cachedState = getCachedOutstandingState(watermark);
+      let outList;
+      if (cachedState) {
+        outList = cachedState.outstandingList;
+      } else {
+        outList = computeOutstanding(getSheetData(ss, 'Transactions')).outstandingList;
+        saveOutstandingState(watermark.lastRow, watermark.lastRowId, outList);
+      }
+      for (let m = 0; m < outList.length; m++) {
+        if (normalizeId(outList[m].tool_id) === toolId) {
+          throw new Error('อุปกรณ์ "' + data.tool_id + '" กำลังถูกยืมอยู่โดย ' +
+            (outList[m].employee_name || '') + ' (' + (outList[m].employee_id || '') + ') กรุณารับคืนก่อนแจ้งชำรุด');
+        }
+      }
+    }
+  }
+
   const nowDate = new Date();
   const nowIso = nowDate.toISOString();
   const cleanReason = status === 'UNSERVICEABLE' ? sanitizeCell(data.reason || '') : '';
-  const cleanBy = status === 'UNSERVICEABLE' ? sanitizeCell(data.marked_by || '') : '';
+  const cleanBy = status === 'UNSERVICEABLE' ? sanitizeCell(sessionStoreId || data.marked_by || '') : '';
   const values = status === 'UNSERVICEABLE'
     ? ['UNSERVICEABLE', cleanReason, nowDate, cleanBy]
     : ['SERVICEABLE', '', '', ''];

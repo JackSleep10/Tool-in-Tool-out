@@ -1,11 +1,24 @@
 import { describe, it, expect } from 'vitest';
-import { csvEscape, buildReportCsv } from '../src/utils/csv';
+import { csvEscape, sanitizeCsvCell, buildReportCsv } from '../src/utils/csv';
 
 describe('CSV export helper (RFC-4180)', () => {
   it('escapes embedded quotes, commas, and newlines', () => {
     expect(csvEscape('Wrench "10mm", Heavy\nDuty')).toBe('"Wrench ""10mm"", Heavy\nDuty"');
     expect(csvEscape(null)).toBe('""');
     expect(csvEscape(42)).toBe('"42"');
+  });
+
+  it('neutralizes spreadsheet formula injection triggers while preserving plain hyphen and existing prefix', () => {
+    expect(sanitizeCsvCell('=SUM(1,1)')).toBe("'=SUM(1,1)");
+    expect(sanitizeCsvCell('+1+1')).toBe("'+1+1");
+    expect(sanitizeCsvCell('-1+1')).toBe("'-1+1");
+    expect(sanitizeCsvCell('@SUM(A1)')).toBe("'@SUM(A1)");
+    expect(sanitizeCsvCell('\t=1')).toBe("'\t=1");
+    expect(sanitizeCsvCell('\r=1')).toBe("'\r=1");
+    expect(sanitizeCsvCell('-')).toBe('-');
+    expect(sanitizeCsvCell("'=SUM(1,1)")).toBe("'=SUM(1,1)");
+    expect(csvEscape('=CMD|"/C calc"!A0')).toBe('"\'=CMD|""/C calc""!A0"');
+    expect(csvEscape('-')).toBe('"-"');
   });
 
   it('prepends UTF-8 BOM and exports all columns with Thai status', () => {

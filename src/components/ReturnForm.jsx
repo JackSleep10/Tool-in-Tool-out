@@ -9,10 +9,9 @@ import { formatThaiDateTime } from '../utils/date';
 import Modal from './Modal';
 import './ReturnForm.css';
 const ReturnForm = () => {
-    const { outstandingTransactions, addBatchTransactions, toolsByIdMap } = useStore();
+    const { outstandingTransactions, currentStoreId, addBatchTransactions, toolsByIdMap } = useStore();
 
     // State
-    const [receiverName, setReceiverName] = useState(localStorage.getItem('staffReceiverName') || '');
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedIds, setSelectedIds] = useState([]);
     const [isSubmitting, setIsSubmitting] = useState(false);
@@ -96,8 +95,8 @@ const ReturnForm = () => {
 
     const handleReturnClick = (tx) => {
         if (isSubmitting) return;
-        if (!receiverName.trim()) {
-            showModal('error', 'แจ้งเตือน', 'กรุณาระบุชื่อผู้รับคืน (Staff Receiver)');
+        if (!currentStoreId) {
+            showModal('error', 'แจ้งเตือน', 'ไม่พบรหัส Store ID กรุณาเข้าสู่ระบบใหม่');
             return;
         }
 
@@ -113,8 +112,8 @@ const ReturnForm = () => {
 
     const handleReturnSelected = () => {
         if (isSubmitting) return;
-        if (!receiverName.trim()) {
-            showModal('error', 'แจ้งเตือน', 'กรุณาระบุชื่อผู้รับคืน (Staff Receiver)');
+        if (!currentStoreId) {
+            showModal('error', 'แจ้งเตือน', 'ไม่พบรหัส Store ID กรุณาเข้าสู่ระบบใหม่');
             return;
         }
         if (selectedIds.length === 0) return;
@@ -129,7 +128,6 @@ const ReturnForm = () => {
 
     const processReturnBatch = async (ids) => {
         if (isSubmitting) return;
-        const trimmedReceiver = receiverName.trim();
         const idSet = new Set(ids);
         const txsToReturn = outstandingTransactions.filter(tx => idSet.has(tx.id));
         if (txsToReturn.length === 0) return;
@@ -142,7 +140,7 @@ const ReturnForm = () => {
             employee_name: tx.employee_name,
             quantity: tx.quantity,
             staff_issuer: tx.staff_issuer,
-            staff_receiver: trimmedReceiver,
+            staff_receiver: currentStoreId,
             linked_borrow_id: tx.id,
             remark: '-'
         }));
@@ -150,7 +148,6 @@ const ReturnForm = () => {
         setIsSubmitting(true);
         try {
             await addBatchTransactions(batchData);
-            localStorage.setItem('staffReceiverName', trimmedReceiver);
             setSelectedIds([]);
             showModal('success', 'สำเร็จ', `ดำเนินการรับคืน ${txsToReturn.length} รายการเรียบร้อยแล้ว`);
         } catch (err) {
@@ -176,13 +173,14 @@ const ReturnForm = () => {
             <div className="return-header-card">
                 <div className="header-grid">
                     <div className="input-field">
-                        <label><UserCheck size={16} /> ผู้รับคืน (Staff Receiver)</label>
+                        <label><UserCheck size={16} /> Store ID (ผู้รับคืน)</label>
                         <div className="input-wrapper">
                             <input
                                 type="text"
-                                placeholder="ระบุชื่อผู้รับเครื่องมือคืน..."
-                                value={receiverName}
-                                onChange={e => setReceiverName(e.target.value)}
+                                className="store-id-readonly"
+                                value={currentStoreId}
+                                readOnly
+                                aria-label="Store ID ผู้รับคืน"
                             />
                         </div>
                     </div>

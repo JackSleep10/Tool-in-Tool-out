@@ -10,13 +10,12 @@ import Modal from './Modal';
 import './Unserviceable.css';
 
 const Unserviceable = () => {
-    const { tools, markUnserviceable, markServiceable } = useStore();
+    const { tools, currentStoreId, markUnserviceable, markServiceable, isToolCurrentlyOut, getToolBorrower } = useStore();
 
     // Modal state for marking unserviceable
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [selectedTool, setSelectedTool] = useState(null);
     const [reason, setReason] = useState('');
-    const [markedBy, setMarkedBy] = useState(localStorage.getItem('staffIssuerName') || '');
     const [toolSearch, setToolSearch] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -39,20 +38,27 @@ const Unserviceable = () => {
             showModal('error', 'แจ้งเตือน', 'กรุณาเลือกอุปกรณ์ที่ต้องการแจ้งเสีย');
             return;
         }
+        if (isToolCurrentlyOut(selectedTool.id)) {
+            const borrower = getToolBorrower(selectedTool.id);
+            showModal(
+                'error',
+                'อุปกรณ์กำลังถูกยืมอยู่',
+                `"${selectedTool.name || selectedTool.id}" อยู่กับ ${borrower?.employee_name || '-'} (${borrower?.employee_id || '-'}) กรุณารับคืนก่อนแจ้งชำรุด`
+            );
+            return;
+        }
         if (!reason.trim()) {
             showModal('error', 'แจ้งเตือน', 'กรุณาระบุสาเหตุอาการชำรุด');
             return;
         }
-        if (!markedBy.trim()) {
-            showModal('error', 'แจ้งเตือน', 'กรุณาระบุชื่อผู้แจ้ง');
+        if (!currentStoreId) {
+            showModal('error', 'แจ้งเตือน', 'ไม่พบรหัส Store ID กรุณาเข้าสู่ระบบใหม่');
             return;
         }
 
-        const trimmedMarkedBy = markedBy.trim();
         setIsSubmitting(true);
         try {
-            await markUnserviceable(selectedTool.id, reason.trim(), trimmedMarkedBy);
-            localStorage.setItem('staffIssuerName', trimmedMarkedBy);
+            await markUnserviceable(selectedTool.id, reason.trim(), currentStoreId);
             setIsFormOpen(false);
             setSelectedTool(null);
             setReason('');
@@ -73,6 +79,15 @@ const Unserviceable = () => {
             const tool = scannedId ? serviceableTools.find(t => normalizeId(t.id) === scannedId) : null;
 
             if (tool) {
+                if (isToolCurrentlyOut(tool.id)) {
+                    const borrower = getToolBorrower(tool.id);
+                    showModal(
+                        'error',
+                        'อุปกรณ์กำลังถูกยืมอยู่',
+                        `"${tool.name || tool.id}" อยู่กับ ${borrower?.employee_name || '-'} (${borrower?.employee_id || '-'}) กรุณารับคืนก่อนแจ้งชำรุด`
+                    );
+                    return;
+                }
                 setSelectedTool(tool);
                 setToolSearch('');
                 showModal('success', 'สแกนสำเร็จ', `เลือก "${tool.name || tool.id}" เรียบร้อยแล้ว`);
@@ -325,27 +340,45 @@ const Unserviceable = () => {
                                         {/* Live Autocomplete Suggestions */}
                                         <ul className="suggestions tool-suggestions">
                                             {filteredServiceableTools.length > 0 ? (
-                                                filteredServiceableTools.map((t, idx) => (
-                                                    <li
-                                                        key={t.id || `srv-${idx}`}
-                                                        onClick={() => {
-                                                            setSelectedTool(t);
-                                                            setToolSearch('');
-                                                        }}
-                                                    >
-                                                        <div className="suggestion-item-row">
-                                                            <strong className="suggest-name">{t.name || 'อุปกรณ์ไม่ระบุชื่อ'}</strong>
-                                                            <div className="suggest-meta">
-                                                                <span className="badge-id">ID: {t.id || '-'}</span>
-                                                                {t.location && (
-                                                                    <span className="badge-loc">
-                                                                        <MapPin size={12} /> {t.location}
-                                                                    </span>
-                                                                )}
+                                                filteredServiceableTools.map((t, idx) => {
+                                                    const isOut = isToolCurrentlyOut(t.id);
+                                                    return (
+                                                        <li
+                                                            key={t.id || `srv-${idx}`}
+                                                            className={isOut ? 'is-borrowed' : ''}
+                                                            onClick={() => {
+                                                                if (isOut) {
+                                                                    const borrower = getToolBorrower(t.id);
+                                                                    showModal(
+                                                                        'error',
+                                                                        'อุปกรณ์กำลังถูกยืมอยู่',
+                                                                        `"${t.name || t.id}" อยู่กับ ${borrower?.employee_name || '-'} (${borrower?.employee_id || '-'}) กรุณารับคืนก่อนแจ้งชำรุด`
+                                                                    );
+                                                                    return;
+                                                                }
+                                                                setSelectedTool(t);
+                                                                setToolSearch('');
+                                                            }}
+                                                        >
+                                                            <div className="suggestion-item-row">
+                                                                <strong className="suggest-name">{t.name || 'อุปกรณ์ไม่ระบุชื่อ'}</strong>
+                                                                <div className="suggest-meta">
+                                                                    <span className="badge-id">ID: {t.id || '-'}</span>
+                                                                    {t.location && (
+                                                                        <span className="badge-loc">
+                                                                            <MapPin size={12} /> {t.location}
+                                                                        </span>
+                                                                    )}
+                                                                    {isOut && (
+                                                                        <span className="badge-out-us">
+                                                                            <AlertTriangle size={12} /> ถูกยืมอยู่
+                                                                        </span>
+                                                                    )}
+                                                                </div>
                                                             </div>
-                                                        </div>
-                                                    </li>
-                                                ))
+                                                        </li>
+                                                    );
+                                                })
                                             ) : (
                                                 <li className="no-suggest">ไม่พบอุปกรณ์ที่ตรงกับการค้นหา</li>
                                             )}
@@ -355,15 +388,15 @@ const Unserviceable = () => {
                             </div>
 
                             <div className="form-group">
-                                <label>ผู้แจ้งเรื่อง (Staff Name)</label>
+                                <label>Store ID (ผู้แจ้งเรื่อง)</label>
                                 <div className="search-wrap">
                                     <User className="icon" size={18} />
                                     <input
                                         type="text"
-                                        placeholder="ระบุชื่อผู้แจ้งเรื่อง..."
-                                        value={markedBy}
-                                        onChange={e => setMarkedBy(e.target.value)}
-                                        required
+                                        className="store-id-readonly"
+                                        value={currentStoreId}
+                                        readOnly
+                                        aria-label="Store ID ผู้แจ้งเรื่อง"
                                     />
                                 </div>
                             </div>

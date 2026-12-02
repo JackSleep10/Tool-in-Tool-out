@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { StoreProvider } from './context/StoreContext';
+import { StoreProvider, useStore } from './context/StoreContext';
 import Layout from './components/Layout';
 import ErrorBoundary from './components/ErrorBoundary';
+import LoginGate from './components/LoginGate';
 import Dashboard from './components/Dashboard';
 import BorrowForm from './components/BorrowForm';
 import ReturnForm from './components/ReturnForm';
@@ -10,8 +11,13 @@ import QRManagement from './components/QRManagement';
 import Unserviceable from './components/Unserviceable';
 import './App.css';
 
-function App() {
+function AppContent() {
+    const { isAuthenticated } = useStore();
     const [activeTab, setActiveTab] = useState('dashboard');
+
+    if (!isAuthenticated) {
+        return <LoginGate />;
+    }
 
     const renderContent = () => {
         switch (activeTab) {
@@ -26,13 +32,19 @@ function App() {
     };
 
     return (
+        <Layout activeTab={activeTab} onTabChange={setActiveTab}>
+            <ErrorBoundary key={activeTab}>
+                {renderContent()}
+            </ErrorBoundary>
+        </Layout>
+    );
+}
+
+function App() {
+    return (
         <ErrorBoundary>
             <StoreProvider>
-                <Layout activeTab={activeTab} onTabChange={setActiveTab}>
-                    <ErrorBoundary key={activeTab}>
-                        {renderContent()}
-                    </ErrorBoundary>
-                </Layout>
+                <AppContent />
             </StoreProvider>
         </ErrorBoundary>
     );

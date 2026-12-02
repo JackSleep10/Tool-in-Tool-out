@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { LayoutDashboard, ShoppingBasket, History, Menu, X, UserCircle, ClipboardList, QrCode, ShieldAlert, RefreshCw } from 'lucide-react';
+import { LayoutDashboard, ShoppingBasket, History, Menu, X, UserCircle, ClipboardList, QrCode, ShieldAlert, RefreshCw, LogOut } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import logo from '../assets/logo.png';
 import './Layout.css';
 
 const Layout = ({ children, activeTab, onTabChange }) => {
-  const { isRefreshing } = useStore();
+  const { isRefreshing, currentStoreId, logout } = useStore();
   const [isSidebarOpen, setIsSidebarOpen] = useState(
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
@@ -65,10 +65,19 @@ const Layout = ({ children, activeTab, onTabChange }) => {
           <div className="user-info">
             <UserCircle size={32} />
             <div>
-              <p className="name">Staff Store</p>
-              <p className="role">Online</p>
+              <p className="name">{currentStoreId || 'Staff Store'}</p>
+              <p className="role">Store Staff • Online</p>
             </div>
           </div>
+          <button
+            type="button"
+            className="logout-btn"
+            onClick={logout}
+            title="ออกจากระบบ / เปลี่ยนรหัส Store ID"
+            aria-label="ออกจากระบบ / เปลี่ยนรหัส Store ID"
+          >
+            <LogOut size={18} />
+          </button>
         </div>
       </aside>
 

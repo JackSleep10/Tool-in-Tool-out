@@ -215,6 +215,14 @@
     border-color: #d97706;
 }
 
+.search-wrap input.store-id-readonly {
+    background: #f1f5f9;
+    color: var(--text-main);
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    cursor: default;
+}
+
 .scan-btn-inline {
     position: absolute;
     right: 6px;
@@ -316,6 +324,23 @@
 
 .tool-suggestions li:hover {
     background: #fffbe6;
+}
+
+.tool-suggestions li.is-borrowed {
+    opacity: 0.72;
+    background: #f8fafc;
+    cursor: not-allowed;
+}
+
+.badge-out-us {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-weight: 600;
+    color: var(--danger-color);
+    background: #fee2e2;
+    padding: 1px 6px;
+    border-radius: 4px;
 }
 
 .suggestion-item-row {

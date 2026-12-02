@@ -1,6 +1,17 @@
 import { formatThaiDate, formatThaiTime } from './date';
 
-export const csvEscape = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+const FORMULA_TRIGGER_RE = /^(?:[=+@\t\r]|-(?!$))/;
+
+/**
+ * Neutralize spreadsheet formula triggers (=, +, @, -text, tab, CR)
+ * while preserving plain '-' and values already prefixed with "'".
+ */
+export const sanitizeCsvCell = (value) => {
+  const str = String(value ?? '');
+  return FORMULA_TRIGGER_RE.test(str) ? `'${str}` : str;
+};
+
+export const csvEscape = (value) => `"${sanitizeCsvCell(value).replace(/"/g, '""')}"`;
 
 export const buildReportCsv = ({ rows = [], outstandingIdSet = new Set() }) => {
   const headers = [

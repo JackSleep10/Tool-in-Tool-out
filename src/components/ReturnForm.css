@@ -24,6 +24,13 @@
     box-sizing: border-box;
 }
 .input-wrapper input:focus { border-color: var(--primary-color); background: white; outline: none; box-shadow: 0 0 0 3px var(--primary-color-alpha); }
+.input-wrapper input.store-id-readonly {
+    background: #f1f5f9;
+    color: var(--text-main);
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    cursor: default;
+}
 
 .batch-action-bar {
     margin-top: 20px;

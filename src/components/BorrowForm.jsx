@@ -8,14 +8,13 @@ import { matchSearch, isToolUnserviceable } from '../utils/tools';
 import Modal from './Modal';
 import './BorrowForm.css';
 const BorrowForm = () => {
-    const { employees, tools, addBatchTransactions, isToolCurrentlyOut, getToolBorrower } = useStore();
+    const { employees, tools, currentStoreId, addBatchTransactions, isToolCurrentlyOut, getToolBorrower } = useStore();
 
     // Selection State
     const [selectedEmployee, setSelectedEmployee] = useState(null);
     const [basket, setBasket] = useState([]);
 
     // Form Inputs
-    const [issuerName, setIssuerName] = useState(localStorage.getItem('staffIssuerName') || '');
     const [remark, setRemark] = useState('');
     const [empSearch, setEmpSearch] = useState('');
     const [toolSearch, setToolSearch] = useState('');
@@ -63,8 +62,7 @@ const BorrowForm = () => {
                 `"${tool.name}" อยู่กับ ${borrower?.employee_name || '-'} (${borrower?.employee_id || '-'}) ต้องการ "รับคืนทันที" เพื่อยืมต่อเลยหรือไม่?`,
                 async () => {
                     if (isSubmitting) return;
-                    const trimmedIssuer = issuerName.trim();
-                    const receiver = trimmedIssuer || 'Auto-Return';
+                    const receiver = currentStoreId || 'Auto-Return';
                     setIsSubmitting(true);
                     try {
                         await addBatchTransactions([{
@@ -80,9 +78,6 @@ const BorrowForm = () => {
                             remark: 'คืนอัตโนมัติเพื่อยืมต่อ'
                         }]);
 
-                        if (trimmedIssuer) {
-                            localStorage.setItem('staffIssuerName', trimmedIssuer);
-                        }
                         setBasket(prev => [...prev, tool]);
                         setToolSearch('');
                         showModal('success', 'รับคืนสำเร็จ', `รับคืน "${tool.name}" และเพิ่มลงในตะกร้าแล้ว`);
@@ -147,7 +142,6 @@ const BorrowForm = () => {
 
     const handleSubmit = () => {
         if (isSubmitting) return;
-        const trimmedIssuer = issuerName.trim();
         if (!selectedEmployee) {
             showModal('error', 'แจ้งเตือน', 'กรุณาระบุชื่อพนักงานผู้ยืม');
             return;
@@ -156,8 +150,8 @@ const BorrowForm = () => {
             showModal('error', 'แจ้งเตือน', 'กรุณาเลือกอุปกรณ์อย่างน้อย 1 ชิ้น');
             return;
         }
-        if (!trimmedIssuer) {
-            showModal('error', 'แจ้งเตือน', 'กรุณาระบุชื่อผู้จ่ายของ (Staff Issuer)');
+        if (!currentStoreId) {
+            showModal('error', 'แจ้งเตือน', 'ไม่พบรหัส Store ID กรุณาเข้าสู่ระบบใหม่');
             return;
         }
 
@@ -186,7 +180,7 @@ const BorrowForm = () => {
                 employee_id: selectedEmployee.id,
                 employee_name: selectedEmployee.name,
                 quantity: 1,
-                staff_issuer: trimmedIssuer,
+                staff_issuer: currentStoreId,
                 staff_receiver: '-',
                 remark: remark
             }));
@@ -198,7 +192,6 @@ const BorrowForm = () => {
                 setSelectedEmployee(null);
                 setEmpSearch('');
                 setRemark('');
-                localStorage.setItem('staffIssuerName', trimmedIssuer);
                 showModal('success', 'สำเร็จ', 'บันทึกรายการยืมเรียบร้อยแล้ว');
             } catch (err) {
                 showModal('error', 'บันทึกไม่สำเร็จ', err.message || 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาลองใหม่');
@@ -226,13 +219,13 @@ const BorrowForm = () => {
                     <h3>1. ข้อมูลการยืม (Borrow Info)</h3>
 
                     <div className="form-group">
-                        <label>ผู้จ่ายของ (Staff Issuer)</label>
+                        <label>Store ID (ผู้จ่ายของ)</label>
                         <input
                             type="text"
-                            className="full-width"
-                            placeholder="ระบุชื่อของคุณ..."
-                            value={issuerName}
-                            onChange={e => setIssuerName(e.target.value)}
+                            className="full-width store-id-readonly"
+                            value={currentStoreId}
+                            readOnly
+                            aria-label="Store ID ผู้จ่ายของ"
                         />
                     </div>
 

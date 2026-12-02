@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { fetchFromSheet } from '../src/services/api';
+import { fetchFromSheet, setAuthSession, getAuthSession, clearAuthSession } from '../src/services/api';
 
 describe('fetchFromSheet transport selection', () => {
   const originalWindow = globalThis.window;
@@ -7,9 +7,11 @@ describe('fetchFromSheet transport selection', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    clearAuthSession();
   });
 
   afterEach(() => {
+    clearAuthSession();
     if (originalWindow === undefined) {
       delete globalThis.window;
     } else {
@@ -94,5 +96,37 @@ describe('fetchFromSheet transport selection', () => {
     expect(options.method).toBe('POST');
     expect(JSON.parse(options.body)).toEqual({ action: 'GET_ALL_DATA' });
     expect(res.data.tools).toEqual([]);
+  });
+
+  it('attaches stored auth_token except on AUTH_LOGIN and preserves AUTH_REQUIRED error code', async () => {
+    setAuthSession('tok-123', 'TL186205');
+    expect(getAuthSession()).toEqual({ token: 'tok-123', storeId: 'TL186205' });
+
+    delete globalThis.window;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: 'success', data: {} })
+    });
+
+    await fetchFromSheet('GET_ALL_DATA', {});
+    expect(JSON.parse(globalThis.fetch.mock.calls[0][1].body)).toEqual({
+      action: 'GET_ALL_DATA',
+      auth_token: 'tok-123'
+    });
+
+    await fetchFromSheet('AUTH_LOGIN', { store_id: 'TL186205' });
+    expect(JSON.parse(globalThis.fetch.mock.calls[1][1].body)).toEqual({
+      action: 'AUTH_LOGIN',
+      store_id: 'TL186205'
+    });
+
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: 'error', code: 'AUTH_REQUIRED', message: 'Expired' })
+    });
+    await expect(fetchFromSheet('GET_ALL_DATA', {})).rejects.toMatchObject({
+      message: 'Expired',
+      code: 'AUTH_REQUIRED'
+    });
   });
 });

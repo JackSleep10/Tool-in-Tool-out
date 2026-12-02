@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { fetchFromSheet } from '../services/api';
+import { fetchFromSheet, getAuthSession, setAuthSession, clearAuthSession } from '../services/api';
 import { getTodayDateKey, toBangkokDateKey } from '../utils/date';
 import { computeOutstanding, mergeRecentTransactions, normalizeId } from '../utils/transactions';
 
@@ -47,6 +47,11 @@ export const StoreProvider = ({ children }) => {
             return true;
         }
     });
+
+    const [authSession, setAuthSessionState] = useState(() => getAuthSession());
+    const [authNotice, setAuthNotice] = useState('');
+    const currentStoreId = authSession?.storeId || '';
+    const isAuthenticated = Boolean(authSession?.token && authSession?.storeId);
 
     const [isRefreshing, setIsRefreshing] = useState(false);
     const [hasFullHistory, setHasFullHistory] = useState(false);
@@ -110,7 +115,49 @@ export const StoreProvider = ({ children }) => {
         }
     }, [lastSyncTime, employees, tools, transactions, cacheRecentTransactions]);
 
+    const handleAuthError = useCallback((err) => {
+        if (err?.code === 'AUTH_REQUIRED') {
+            clearAuthSession();
+            setAuthSessionState(null);
+            setAuthNotice('เซสชันหมดอายุ กรุณาเข้าสู่ระบบด้วยรหัส Store ID อีกครั้ง');
+            return true;
+        }
+        return false;
+    }, []);
+
+    const loginWithStoreId = useCallback(async (rawStoreId) => {
+        const cleanId = String(rawStoreId ?? '').trim().toUpperCase();
+        if (!cleanId) {
+            throw new Error('กรุณากรอกรหัส Store ID');
+        }
+        const result = await fetchFromSheet('AUTH_LOGIN', { store_id: cleanId });
+        const token = result?.data?.token;
+        const storeId = result?.data?.store_id || cleanId;
+        if (!token) {
+            throw new Error('ไม่ได้รับโทเค็นสำหรับเข้าสู่ระบบ');
+        }
+        setAuthSession(token, storeId);
+        setAuthSessionState({ token, storeId });
+        setAuthNotice('');
+        return result.data;
+    }, []);
+
+    const logout = useCallback(async () => {
+        const token = authSession?.token;
+        clearAuthSession();
+        setAuthSessionState(null);
+        setAuthNotice('');
+        if (token) {
+            try {
+                await fetchFromSheet('AUTH_LOGOUT', { auth_token: token });
+            } catch (_) {
+                // Ignore logout network error
+            }
+        }
+    }, [authSession?.token]);
+
     const loadData = useCallback(async (silent = false) => {
+        if (!isAuthenticated) return;
         // M2: avoid overwriting optimistic state while a write mutation is in flight
         if (silent && pendingMutationsRef.current > 0) return;
 
@@ -144,20 +191,25 @@ export const StoreProvider = ({ children }) => {
                 console.error('Failed to load data:', result);
             }
         } catch (error) {
+            handleAuthError(error);
             console.error('Error loading data:', error);
         } finally {
             setLoading(false);
             setIsRefreshing(false);
         }
-    }, [markSynced]);
+    }, [isAuthenticated, markSynced, handleAuthError]);
 
-    // Initial Data Load (Background update)
+    // Initial Data Load (Background update once authenticated)
     useEffect(() => {
-        loadData(true);
-    }, [loadData]);
+        if (isAuthenticated) {
+            loadData(true);
+        }
+    }, [isAuthenticated, loadData]);
 
-    // Auto-refresh every 30s only when tab is visible, and sync immediately when returning to tab
+    // Auto-refresh every 30s only when authenticated and tab is visible, and sync when returning to tab
     useEffect(() => {
+        if (!isAuthenticated) return undefined;
+
         const interval = setInterval(() => {
             if (typeof document !== 'undefined' && document.hidden) return;
             loadData(true);
@@ -180,10 +232,10 @@ export const StoreProvider = ({ children }) => {
                 document.removeEventListener('visibilitychange', handleVisibilityChange);
             }
         };
-    }, [loadData]);
+    }, [isAuthenticated, loadData]);
 
     const fetchFullHistory = async () => {
-        if (hasFullHistoryRef.current) return;
+        if (!isAuthenticated || hasFullHistoryRef.current) return;
         setIsRefreshing(true);
         try {
             const result = await fetchFromSheet('GET_FULL_HISTORY');
@@ -195,6 +247,7 @@ export const StoreProvider = ({ children }) => {
                 markSynced();
             }
         } catch (error) {
+            handleAuthError(error);
             console.error('Error fetching full history:', error);
         } finally {
             setIsRefreshing(false);
@@ -276,6 +329,7 @@ export const StoreProvider = ({ children }) => {
             return result.data;
         } catch (e) {
             setTransactions(prev => prev.filter(tx => tx.id !== tempId));
+            handleAuthError(e);
             console.error('Network Error', e);
             throw e;
         } finally {
@@ -327,6 +381,7 @@ export const StoreProvider = ({ children }) => {
             return result.data;
         } catch (e) {
             setTransactions(prev => prev.filter(tx => !tempIds.has(tx.id)));
+            handleAuthError(e);
             console.error('Batch Network Error', e);
             throw e;
         } finally {
@@ -335,8 +390,8 @@ export const StoreProvider = ({ children }) => {
     };
 
     const markUnserviceable = async (toolId, reason, markedBy) => {
-        let previousTool = null;
         const targetId = normalizeId(toolId);
+        const previousTool = targetId ? toolsByIdMap.get(targetId) || null : null;
 
         pendingMutationsRef.current += 1;
         let released = false;
@@ -349,7 +404,6 @@ export const StoreProvider = ({ children }) => {
 
         setTools(prev => prev.map(t => {
             if (targetId && normalizeId(t.id) === targetId) {
-                previousTool = t;
                 return {
                     ...t,
                     serviceability_status: 'UNSERVICEABLE',
@@ -391,6 +445,7 @@ export const StoreProvider = ({ children }) => {
             if (previousTool) {
                 setTools(prev => prev.map(t => (t.id === previousTool.id ? previousTool : t)));
             }
+            handleAuthError(e);
             console.error('Error marking unserviceable:', e);
             throw e;
         } finally {
@@ -399,8 +454,8 @@ export const StoreProvider = ({ children }) => {
     };
 
     const markServiceable = async (toolId) => {
-        let previousTool = null;
         const targetId = normalizeId(toolId);
+        const previousTool = targetId ? toolsByIdMap.get(targetId) || null : null;
 
         pendingMutationsRef.current += 1;
         let released = false;
@@ -413,7 +468,6 @@ export const StoreProvider = ({ children }) => {
 
         setTools(prev => prev.map(t => {
             if (targetId && normalizeId(t.id) === targetId) {
-                previousTool = t;
                 return {
                     ...t,
                     serviceability_status: 'SERVICEABLE',
@@ -453,6 +507,7 @@ export const StoreProvider = ({ children }) => {
             if (previousTool) {
                 setTools(prev => prev.map(t => (t.id === previousTool.id ? previousTool : t)));
             }
+            handleAuthError(e);
             console.error('Error marking serviceable:', e);
             throw e;
         } finally {
@@ -483,6 +538,11 @@ export const StoreProvider = ({ children }) => {
             isRefreshing,
             hasFullHistory,
             lastSyncTime,
+            currentStoreId,
+            isAuthenticated,
+            authNotice,
+            loginWithStoreId,
+            logout,
             employees,
             tools,
             toolsByIdMap,
