@@ -50,6 +50,7 @@ export const StoreProvider = ({ children }) => {
 
     const [authSession, setAuthSessionState] = useState(() => getAuthSession());
     const [authNotice, setAuthNotice] = useState('');
+    const [syncError, setSyncError] = useState('');
     const currentStoreId = authSession?.storeId || '';
     const isAuthenticated = Boolean(authSession?.token && authSession?.storeId);
 
@@ -115,15 +116,37 @@ export const StoreProvider = ({ children }) => {
         }
     }, [lastSyncTime, employees, tools, transactions, cacheRecentTransactions]);
 
+    const clearCachedStoreData = useCallback(() => {
+        try {
+            localStorage.removeItem('gse_cache_employees');
+            localStorage.removeItem('gse_cache_tools');
+            localStorage.removeItem('gse_cache_transactions');
+            localStorage.removeItem('gse_cache_timestamp');
+        } catch (_) {
+            // Ignore storage errors (e.g. private browsing / restricted environments)
+        }
+        setEmployees([]);
+        setTools([]);
+        setTransactions([]);
+        hasFullHistoryRef.current = false;
+        setHasFullHistory(false);
+        lastSyncTimeRef.current = null;
+        lastSavedSyncRef.current = null;
+        setLastSyncTime(null);
+        setSyncError('');
+        setLoading(true);
+    }, []);
+
     const handleAuthError = useCallback((err) => {
         if (err?.code === 'AUTH_REQUIRED') {
             clearAuthSession();
+            clearCachedStoreData();
             setAuthSessionState(null);
             setAuthNotice('เซสชันหมดอายุ กรุณาเข้าสู่ระบบด้วยรหัส Store ID อีกครั้ง');
             return true;
         }
         return false;
-    }, []);
+    }, [clearCachedStoreData]);
 
     const loginWithStoreId = useCallback(async (rawStoreId) => {
         const cleanId = String(rawStoreId ?? '').trim().toUpperCase();
@@ -139,12 +162,14 @@ export const StoreProvider = ({ children }) => {
         setAuthSession(token, storeId);
         setAuthSessionState({ token, storeId });
         setAuthNotice('');
+        setSyncError('');
         return result.data;
     }, []);
 
     const logout = useCallback(async () => {
         const token = authSession?.token;
         clearAuthSession();
+        clearCachedStoreData();
         setAuthSessionState(null);
         setAuthNotice('');
         if (token) {
@@ -154,7 +179,7 @@ export const StoreProvider = ({ children }) => {
                 // Ignore logout network error
             }
         }
-    }, [authSession?.token]);
+    }, [authSession?.token, clearCachedStoreData]);
 
     const loadData = useCallback(async (silent = false) => {
         if (!isAuthenticated) return;
@@ -186,12 +211,17 @@ export const StoreProvider = ({ children }) => {
                     hasFullHistoryRef.current = fullFlag;
                     setHasFullHistory(fullFlag);
                 }
+                setSyncError('');
                 markSynced();
             } else {
+                const msg = result?.message || 'ไม่สามารถซิงค์ข้อมูลล่าสุดได้ กรุณาลองใหม่';
+                setSyncError(msg);
                 console.error('Failed to load data:', result);
             }
         } catch (error) {
-            handleAuthError(error);
+            if (!handleAuthError(error)) {
+                setSyncError(error?.message || 'ไม่สามารถซิงค์ข้อมูลล่าสุดได้ กรุณาลองใหม่');
+            }
             console.error('Error loading data:', error);
         } finally {
             setLoading(false);
@@ -244,10 +274,15 @@ export const StoreProvider = ({ children }) => {
                 setTransactions(fullTxs);
                 hasFullHistoryRef.current = true;
                 setHasFullHistory(true);
+                setSyncError('');
                 markSynced();
+            } else {
+                setSyncError(result?.message || 'ไม่สามารถโหลดประวัติทั้งหมดได้ กรุณาลองใหม่');
             }
         } catch (error) {
-            handleAuthError(error);
+            if (!handleAuthError(error)) {
+                setSyncError(error?.message || 'ไม่สามารถโหลดประวัติทั้งหมดได้ กรุณาลองใหม่');
+            }
             console.error('Error fetching full history:', error);
         } finally {
             setIsRefreshing(false);
@@ -538,6 +573,7 @@ export const StoreProvider = ({ children }) => {
             isRefreshing,
             hasFullHistory,
             lastSyncTime,
+            syncError,
             currentStoreId,
             isAuthenticated,
             authNotice,

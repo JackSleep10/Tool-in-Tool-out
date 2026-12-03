@@ -59,17 +59,35 @@ const QRManagement = () => {
       setIsPrintingFiltered(false);
     };
     window.addEventListener('afterprint', cleanup, { once: true });
+    const mediaQuery = window.matchMedia ? window.matchMedia('print') : null;
+    const handleMediaChange = (e) => {
+      if (!e.matches) cleanup();
+    };
+    if (mediaQuery) {
+      if (mediaQuery.addEventListener) {
+        mediaQuery.addEventListener('change', handleMediaChange);
+      } else if (mediaQuery.addListener) {
+        mediaQuery.addListener(handleMediaChange);
+      }
+    }
     let fallbackTimer = null;
     const raf1 = requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         window.print();
-        fallbackTimer = setTimeout(cleanup, 1000);
+        fallbackTimer = setTimeout(cleanup, 15000);
       });
     });
     return () => {
       cancelAnimationFrame(raf1);
       if (fallbackTimer) clearTimeout(fallbackTimer);
       window.removeEventListener('afterprint', cleanup);
+      if (mediaQuery) {
+        if (mediaQuery.removeEventListener) {
+          mediaQuery.removeEventListener('change', handleMediaChange);
+        } else if (mediaQuery.removeListener) {
+          mediaQuery.removeListener(handleMediaChange);
+        }
+      }
     };
   }, [isPrintingFiltered]);
 

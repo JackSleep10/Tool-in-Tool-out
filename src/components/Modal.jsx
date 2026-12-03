@@ -1,6 +1,18 @@
+import { useEffect } from 'react';
 import { X, AlertCircle, CheckCircle, HelpCircle } from 'lucide-react';
 import './Modal.css';
 const Modal = ({ isOpen, onClose, title, message, type = 'info', onConfirm, confirmText = 'ตกลง', cancelText = 'ยกเลิก' }) => {
+    useEffect(() => {
+        if (!isOpen || !onClose) return undefined;
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape') {
+                onClose();
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [isOpen, onClose]);
+
     if (!isOpen) return null;
 
     const getIcon = () => {
@@ -29,11 +41,12 @@ const Modal = ({ isOpen, onClose, title, message, type = 'info', onConfirm, conf
 
                 <div className="modal-footer">
                     {type === 'confirm' && (
-                        <button className="btn-secondary" onClick={onClose}>
+                        <button type="button" className="btn-secondary" onClick={onClose}>
                             {cancelText}
                         </button>
                     )}
                     <button
+                        type="button"
                         className={`btn-primary ${type}`}
                         onClick={() => {
                             const confirmCallback = onConfirm;

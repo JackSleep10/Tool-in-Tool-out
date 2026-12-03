@@ -20,7 +20,8 @@ function doGet(e) {
   }
   // Otherwise, serve the HTML page (Frontend)
   return HtmlService.createHtmlOutputFromFile('index')
-      .setTitle('GSE Store Management')
+      .setTitle('GSE STORE TOOL-IN & OUT')
+      .setFaviconUrl('https://raw.githubusercontent.com/JackSleep10/Tool-in-Tool-out/main/public/favicon.png')
       .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT)
       .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }

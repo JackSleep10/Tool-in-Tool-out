@@ -1,17 +1,40 @@
 import { useStore } from '../context/StoreContext';
-import { Clock, CheckCircle, AlertCircle, ShieldAlert } from 'lucide-react';
-import { formatThaiDateTime } from '../utils/date';
+import { Clock, CheckCircle, AlertCircle, ShieldAlert, RefreshCw, Loader2 } from 'lucide-react';
+import { formatThaiDateTime, formatThaiTime } from '../utils/date';
 import { normalizeId } from '../utils/transactions';
 import './Dashboard.css';
 const Dashboard = () => {
-  const { getStats, outstandingTransactions, toolsByIdMap } = useStore();
+  const {
+    getStats,
+    outstandingTransactions,
+    toolsByIdMap,
+    tools,
+    loading,
+    syncError,
+    lastSyncTime,
+    refreshData,
+  } = useStore();
   const stats = getStats();
 
   // Helper to format date for display
   const formatDate = (isoString) => formatThaiDateTime(isoString, { shortYear: true });
+  const formattedSyncTime = lastSyncTime ? formatThaiTime(Number(lastSyncTime)) : '-';
 
   return (
     <div className="dashboard">
+      {syncError && (
+        <div className="sync-error-banner" role="alert">
+          <div className="sync-error-text">
+            <AlertCircle size={18} />
+            <span>{syncError}</span>
+          </div>
+          <button type="button" className="retry-sync-btn" onClick={refreshData}>
+            <RefreshCw size={14} />
+            <span>ลองใหม่</span>
+          </button>
+        </div>
+      )}
+
       <div className="stats-grid">
         <div className="stat-card primary">
           <div className="icon-wrapper"><Clock size={24} /></div>
@@ -53,11 +76,16 @@ const Dashboard = () => {
       <div className="outstanding-section">
         <div className="section-header">
           <h2>📦 รายการค้างส่ง (Outstanding Items)</h2>
-          <span className="timestamp">Updated: {new Date().toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok' })}</span>
+          <span className="timestamp">Updated: {formattedSyncTime}</span>
         </div>
 
         <div className="table-container">
-          {outstandingTransactions.length > 0 ? (
+          {loading && tools.length === 0 ? (
+            <div className="dashboard-loading-state">
+              <Loader2 size={36} className="animate-spin" />
+              <p>กำลังโหลดข้อมูล...</p>
+            </div>
+          ) : outstandingTransactions.length > 0 ? (
             <>
               {/* Desktop Table View */}
               <div className="desktop-table-view">

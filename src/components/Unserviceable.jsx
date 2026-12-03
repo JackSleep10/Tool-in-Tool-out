@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { useStore } from '../context/StoreContext';
 import { ShieldAlert, CheckCircle, AlertTriangle, Search, User, RefreshCw, X, QrCode, MapPin, Check } from 'lucide-react';
 import { useQrScanner } from '../hooks/useQrScanner';
@@ -22,14 +22,23 @@ const Unserviceable = () => {
     const { modal, showModal, closeModal } = useModal();
 
     // Filter tools that are currently UNSERVICEABLE
-    const unserviceableTools = tools.filter(t => isToolUnserviceable(t));
+    const unserviceableTools = useMemo(
+        () => tools.filter(t => isToolUnserviceable(t)),
+        [tools]
+    );
 
     // Tools available to mark as unserviceable (only SERVICEABLE ones)
-    const serviceableTools = tools.filter(t => !isToolUnserviceable(t));
+    const serviceableTools = useMemo(
+        () => tools.filter(t => !isToolUnserviceable(t)),
+        [tools]
+    );
 
-    const filteredServiceableTools = serviceableTools.filter(t =>
-        matchSearch(t, toolSearch, ['name', 'id', 'location'])
-    ).slice(0, 30);
+    const filteredServiceableTools = useMemo(
+        () => serviceableTools.filter(t =>
+            matchSearch(t, toolSearch, ['name', 'id', 'location'])
+        ).slice(0, 30),
+        [serviceableTools, toolSearch]
+    );
 
     const handleMarkSubmit = async (e) => {
         e.preventDefault();

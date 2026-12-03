@@ -130,6 +130,23 @@ function createGasVm() {
         getProperty: (k) => state.propsStore.get(k) ?? null,
         setProperty: (k, v) => { state.propsStore.set(k, String(v)); }
       })
+    },
+    HtmlService: {
+      XFrameOptionsMode: { DEFAULT: 'DEFAULT', ALLOWALL: 'ALLOWALL' },
+      createHtmlOutputFromFile: (fileName) => {
+        const htmlObj = {
+          fileName,
+          title: '',
+          faviconUrl: '',
+          xFrameMode: '',
+          metaTags: [],
+          setTitle(t) { this.title = t; return this; },
+          setFaviconUrl(u) { this.faviconUrl = u; return this; },
+          setXFrameOptionsMode(m) { this.xFrameMode = m; return this; },
+          addMetaTag(name, content) { this.metaTags.push({ name, content }); return this; }
+        };
+        return htmlObj;
+      }
     }
   };
 
@@ -642,5 +659,14 @@ describe('gas/Code.js backend behavior', () => {
       employee_name: 'Niran'
     });
     expect(borrowNew.status).toBe('success');
+  });
+
+  it('serves HTML with GSE STORE TOOL-IN & OUT title, favicon URL, and DEFAULT XFrame mode', () => {
+    const htmlOut = env.sandbox.doGet({});
+    expect(htmlOut.fileName).toBe('index');
+    expect(htmlOut.title).toBe('GSE STORE TOOL-IN & OUT');
+    expect(htmlOut.faviconUrl).toBe('https://raw.githubusercontent.com/JackSleep10/Tool-in-Tool-out/main/public/favicon.png');
+    expect(htmlOut.xFrameMode).toBe('DEFAULT');
+    expect(htmlOut.metaTags).toContainEqual({ name: 'viewport', content: 'width=device-width, initial-scale=1' });
   });
 });
