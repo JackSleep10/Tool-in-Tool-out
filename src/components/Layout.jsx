@@ -1,11 +1,29 @@
 import { useState } from 'react';
-import { LayoutDashboard, ShoppingBasket, History, Menu, X, UserCircle, ClipboardList, QrCode, ShieldAlert, RefreshCw, LogOut } from 'lucide-react';
+import { LayoutDashboard, ShoppingBasket, History, Menu, X, UserCircle, ClipboardList, QrCode, ShieldAlert, RefreshCw, LogOut, Clock } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import logo from '../assets/logo.png';
 import './Layout.css';
 
+const formatCountdown = (ms) => {
+  const totalSec = Math.max(0, Math.ceil((ms || 0) / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+};
+
 const Layout = ({ children, activeTab, onTabChange }) => {
-  const { isRefreshing, currentStoreId, logout } = useStore();
+  const {
+    isRefreshing,
+    currentStoreId,
+    logout,
+    sessionRemainingMs,
+    isSessionExpiringSoon,
+    extendSession,
+  } = useStore();
   const [isSidebarOpen, setIsSidebarOpen] = useState(
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
@@ -67,12 +85,16 @@ const Layout = ({ children, activeTab, onTabChange }) => {
             <div>
               <p className="name">{currentStoreId || 'Staff Store'}</p>
               <p className="role">Store Staff • Online</p>
+              <p className={`session-timer ${isSessionExpiringSoon ? 'expiring' : ''}`}>
+                <Clock size={12} />
+                <span>เหลือเวลา {formatCountdown(sessionRemainingMs)}</span>
+              </p>
             </div>
           </div>
           <button
             type="button"
             className="logout-btn"
-            onClick={logout}
+            onClick={() => logout()}
             title="ออกจากระบบ / เปลี่ยนรหัส Store ID"
             aria-label="ออกจากระบบ / เปลี่ยนรหัส Store ID"
           >
@@ -111,6 +133,34 @@ const Layout = ({ children, activeTab, onTabChange }) => {
             </div>
           )}
         </header>
+
+        {isSessionExpiringSoon && (
+          <div className="session-warning-banner no-print" role="alert">
+            <div className="session-warning-text">
+              <Clock size={18} />
+              <span>
+                เซสชันของ <strong>{currentStoreId}</strong> จะหมดอายุใน{' '}
+                <strong>{Math.ceil(sessionRemainingMs / 1000)} วินาที</strong>
+              </span>
+            </div>
+            <div className="session-warning-actions">
+              <button
+                type="button"
+                className="session-extend-btn"
+                onClick={extendSession}
+              >
+                ใช้งานต่อ
+              </button>
+              <button
+                type="button"
+                className="session-logout-btn"
+                onClick={() => logout()}
+              >
+                ออกจากระบบ
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="content-area" key={activeTab}>
           {children}

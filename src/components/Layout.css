@@ -143,6 +143,77 @@
   color: var(--text-secondary);
 }
 
+.session-timer {
+  margin: 4px 0 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-timer.expiring {
+  color: var(--danger-color);
+  font-weight: 700;
+}
+
+.session-warning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 24px;
+  background: #fffbeb;
+  border-bottom: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 0.9rem;
+}
+
+.session-warning-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-warning-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.session-extend-btn {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: none;
+  background: var(--primary-color);
+  color: white;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.session-extend-btn:hover {
+  opacity: 0.92;
+}
+
+.session-logout-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #fca5a5;
+  background: white;
+  color: #b91c1c;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.session-logout-btn:hover {
+  background: #fef2f2;
+}
+
 /* Main Content */
 .main-content {
   flex: 1;
@@ -263,6 +334,10 @@
 
   .top-bar {
     padding: 0 16px;
+  }
+
+  .session-warning-banner {
+    padding: 10px 16px;
   }
 
   .content-area {

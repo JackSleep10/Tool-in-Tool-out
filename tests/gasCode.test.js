@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 function createGasVm() {
   const state = {
@@ -668,5 +668,33 @@ describe('gas/Code.js backend behavior', () => {
     expect(htmlOut.faviconUrl).toBe('https://raw.githubusercontent.com/JackSleep10/Tool-in-Tool-out/main/public/favicon.png');
     expect(htmlOut.xFrameMode).toBe('DEFAULT');
     expect(htmlOut.metaTags).toContainEqual({ name: 'viewport', content: 'width=device-width, initial-scale=1' });
+  });
+
+  it('enforces hard 4-hour token expiry and does not extend TTL on GET_ALL_DATA polling', () => {
+    const vmDate = vm.runInContext('Date', env.sandbox);
+    const nowSpy = vi.spyOn(vmDate, 'now');
+    const t0 = 1764750000000;
+    nowSpy.mockReturnValue(t0);
+
+    const loginRes = env.post({ action: 'AUTH_LOGIN', store_id: 'TL260005' });
+    expect(loginRes.status).toBe('success');
+    const hardTok = loginRes.data.token;
+    const expectedExp = new Date(t0 + 14400 * 1000).toISOString();
+    expect(loginRes.data.expires_at).toBe(expectedExp);
+
+    // Poll at 2 hours and 3h59m — must work, and cached expires_at must remain t0 + 4h
+    nowSpy.mockReturnValue(t0 + 2 * 3600 * 1000);
+    expect(env.get({ action: 'GET_ALL_DATA', auth_token: hardTok }).status).toBe('success');
+    const cachedRaw = env.state.cacheStore.get('auth_tok_' + hardTok);
+    expect(JSON.parse(cachedRaw).expires_at).toBe(t0 + 14400 * 1000);
+
+    // Exactly at 4 hours — token must expire and be removed from cache
+    nowSpy.mockReturnValue(t0 + 14400 * 1000);
+    const expiredRes = env.get({ action: 'GET_ALL_DATA', auth_token: hardTok });
+    expect(expiredRes.status).toBe('error');
+    expect(expiredRes.code).toBe('AUTH_REQUIRED');
+    expect(env.state.cacheStore.has('auth_tok_' + hardTok)).toBe(false);
+
+    nowSpy.mockRestore();
   });
 });

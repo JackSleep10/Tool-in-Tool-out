@@ -1,5 +1,16 @@
 import { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { fetchFromSheet, getAuthSession, setAuthSession, clearAuthSession } from '../services/api';
+import {
+    fetchFromSheet,
+    getAuthSession,
+    setAuthSession,
+    clearAuthSession,
+    touchAuthActivity,
+    getSessionRemainingMs,
+    safeStorageGet,
+    AUTH_LAST_ACTIVITY_KEY,
+    AUTH_TOKEN_KEY,
+    SESSION_WARNING_THRESHOLD_MS,
+} from '../services/api';
 import { getTodayDateKey, toBangkokDateKey } from '../utils/date';
 import { computeOutstanding, mergeRecentTransactions, normalizeId } from '../utils/transactions';
 
@@ -51,6 +62,8 @@ export const StoreProvider = ({ children }) => {
     const [authSession, setAuthSessionState] = useState(() => getAuthSession());
     const [authNotice, setAuthNotice] = useState('');
     const [syncError, setSyncError] = useState('');
+    const [sessionRemainingMs, setSessionRemainingMs] = useState(() => getSessionRemainingMs(authSession));
+    const lastActivityRef = useRef(authSession?.lastActivity || Date.now());
     const currentStoreId = authSession?.storeId || '';
     const isAuthenticated = Boolean(authSession?.token && authSession?.storeId);
 
@@ -142,6 +155,7 @@ export const StoreProvider = ({ children }) => {
             clearAuthSession();
             clearCachedStoreData();
             setAuthSessionState(null);
+            setSessionRemainingMs(0);
             setAuthNotice('เซสชันหมดอายุ กรุณาเข้าสู่ระบบด้วยรหัส Store ID อีกครั้ง');
             return true;
         }
@@ -159,19 +173,23 @@ export const StoreProvider = ({ children }) => {
         if (!token) {
             throw new Error('ไม่ได้รับโทเค็นสำหรับเข้าสู่ระบบ');
         }
-        setAuthSession(token, storeId);
-        setAuthSessionState({ token, storeId });
+        const saved = setAuthSession(token, storeId, result?.data?.expires_at);
+        lastActivityRef.current = saved.lastActivity;
+        setAuthSessionState(saved);
+        setSessionRemainingMs(getSessionRemainingMs(saved));
         setAuthNotice('');
         setSyncError('');
         return result.data;
     }, []);
 
-    const logout = useCallback(async () => {
+    const logout = useCallback(async (notice = '') => {
         const token = authSession?.token;
+        const noticeText = typeof notice === 'string' ? notice : '';
         clearAuthSession();
         clearCachedStoreData();
         setAuthSessionState(null);
-        setAuthNotice('');
+        setSessionRemainingMs(0);
+        setAuthNotice(noticeText);
         if (token) {
             try {
                 await fetchFromSheet('AUTH_LOGOUT', { auth_token: token });
@@ -180,6 +198,16 @@ export const StoreProvider = ({ children }) => {
             }
         }
     }, [authSession?.token, clearCachedStoreData]);
+
+    const extendSession = useCallback(() => {
+        if (!authSession?.token || !authSession?.storeId) return;
+        const now = Date.now();
+        lastActivityRef.current = now;
+        touchAuthActivity(now);
+        const updatedSession = { ...authSession, lastActivity: now };
+        setAuthSessionState(updatedSession);
+        setSessionRemainingMs(getSessionRemainingMs(updatedSession, now));
+    }, [authSession]);
 
     const loadData = useCallback(async (silent = false) => {
         if (!isAuthenticated) return;
@@ -263,6 +291,101 @@ export const StoreProvider = ({ children }) => {
             }
         };
     }, [isAuthenticated, loadData]);
+
+    // Idle timeout (15 min) + hard max session expiry (4 hr) tracking & auto-logout
+    useEffect(() => {
+        if (!isAuthenticated || !authSession?.token || !authSession?.storeId) return undefined;
+
+        let expiredTriggered = false;
+        let lastRecordedTouch = lastActivityRef.current || Date.now();
+        const ACTIVITY_THROTTLE_MS = 3000;
+
+        const getEffectiveLastActivity = () => {
+            const storedRaw = safeStorageGet(AUTH_LAST_ACTIVITY_KEY);
+            const storedTs = storedRaw ? Number(storedRaw) : 0;
+            return Math.max(lastActivityRef.current || 0, Number.isFinite(storedTs) ? storedTs : 0);
+        };
+
+        const checkSessionStatus = () => {
+            if (expiredTriggered) return;
+            const now = Date.now();
+            const remaining = getSessionRemainingMs({
+                token: authSession.token,
+                storeId: authSession.storeId,
+                expiresAt: authSession.expiresAt,
+                lastActivity: getEffectiveLastActivity(),
+            }, now);
+
+            if (remaining <= 0) {
+                expiredTriggered = true;
+                logout('เซสชันหมดอายุอัตโนมัติ (ไม่มีการใช้งานเกิน 15 นาที หรือครบ 4 ชั่วโมง) กรุณาเข้าสู่ระบบด้วยรหัส Store ID');
+                return;
+            }
+            setSessionRemainingMs(remaining);
+        };
+
+        const handleUserActivity = () => {
+            const now = Date.now();
+            if (now - lastRecordedTouch < ACTIVITY_THROTTLE_MS) return;
+            lastRecordedTouch = now;
+            lastActivityRef.current = now;
+            touchAuthActivity(now);
+            const remaining = getSessionRemainingMs({
+                token: authSession.token,
+                storeId: authSession.storeId,
+                expiresAt: authSession.expiresAt,
+                lastActivity: now,
+            }, now);
+            setSessionRemainingMs(remaining);
+        };
+
+        const handleStorage = (e) => {
+            if (e.key === AUTH_TOKEN_KEY && !e.newValue) {
+                expiredTriggered = true;
+                clearAuthSession();
+                clearCachedStoreData();
+                setAuthSessionState(null);
+                setSessionRemainingMs(0);
+                setAuthNotice('ออกจากระบบจากแท็บอื่นแล้ว กรุณาเข้าสู่ระบบด้วยรหัส Store ID');
+                return;
+            }
+            if (e.key === AUTH_LAST_ACTIVITY_KEY && e.newValue) {
+                const parsed = Number(e.newValue);
+                if (Number.isFinite(parsed) && parsed > lastActivityRef.current) {
+                    lastActivityRef.current = parsed;
+                    lastRecordedTouch = parsed;
+                }
+            }
+        };
+
+        const handleVisibilityCheck = () => {
+            if (typeof document !== 'undefined' && !document.hidden) {
+                checkSessionStatus();
+            }
+        };
+
+        checkSessionStatus();
+        const countdownTimer = setInterval(checkSessionStatus, 1000);
+        const activityEvents = ['pointerdown', 'keydown', 'touchstart', 'scroll', 'wheel'];
+        if (typeof window !== 'undefined') {
+            activityEvents.forEach((evt) => window.addEventListener(evt, handleUserActivity, { passive: true }));
+            window.addEventListener('storage', handleStorage);
+        }
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', handleVisibilityCheck);
+        }
+
+        return () => {
+            clearInterval(countdownTimer);
+            if (typeof window !== 'undefined') {
+                activityEvents.forEach((evt) => window.removeEventListener(evt, handleUserActivity));
+                window.removeEventListener('storage', handleStorage);
+            }
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', handleVisibilityCheck);
+            }
+        };
+    }, [isAuthenticated, authSession?.token, authSession?.storeId, authSession?.expiresAt, logout, clearCachedStoreData]);
 
     const fetchFullHistory = async () => {
         if (!isAuthenticated || hasFullHistoryRef.current) return;
@@ -567,6 +690,8 @@ export const StoreProvider = ({ children }) => {
         };
     };
 
+    const isSessionExpiringSoon = isAuthenticated && sessionRemainingMs > 0 && sessionRemainingMs <= SESSION_WARNING_THRESHOLD_MS;
+
     return (
         <StoreContext.Provider value={{
             loading,
@@ -577,6 +702,9 @@ export const StoreProvider = ({ children }) => {
             currentStoreId,
             isAuthenticated,
             authNotice,
+            sessionRemainingMs,
+            isSessionExpiringSoon,
+            extendSession,
             loginWithStoreId,
             logout,
             employees,

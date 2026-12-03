@@ -1,5 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { fetchFromSheet, setAuthSession, getAuthSession, clearAuthSession } from '../src/services/api';
+import {
+  fetchFromSheet,
+  setAuthSession,
+  getAuthSession,
+  clearAuthSession,
+  touchAuthActivity,
+  getSessionRemainingMs,
+  SESSION_IDLE_TIMEOUT_MS,
+  SESSION_MAX_DURATION_MS,
+} from '../src/services/api';
 
 describe('fetchFromSheet transport selection', () => {
   const originalWindow = globalThis.window;
@@ -100,7 +109,7 @@ describe('fetchFromSheet transport selection', () => {
 
   it('attaches stored auth_token except on AUTH_LOGIN and preserves AUTH_REQUIRED error code', async () => {
     setAuthSession('tok-123', 'TL186205');
-    expect(getAuthSession()).toEqual({ token: 'tok-123', storeId: 'TL186205' });
+    expect(getAuthSession()).toMatchObject({ token: 'tok-123', storeId: 'TL186205' });
 
     delete globalThis.window;
     globalThis.fetch = vi.fn().mockResolvedValue({
@@ -128,5 +137,43 @@ describe('fetchFromSheet transport selection', () => {
       message: 'Expired',
       code: 'AUTH_REQUIRED'
     });
+  });
+
+  it('expires session after 15-min idle timeout or 4-hour hard max duration', () => {
+    vi.useFakeTimers();
+    const t0 = new Date('2026-12-03T10:00:00Z').getTime();
+    vi.setSystemTime(t0);
+
+    const saved = setAuthSession('tok-exp', 'TL186205', new Date(t0 + SESSION_MAX_DURATION_MS).toISOString());
+    expect(getSessionRemainingMs(saved, t0)).toBe(SESSION_IDLE_TIMEOUT_MS);
+
+    // After 10 min active, touch extends idle window up to 15 min
+    const t1 = t0 + 10 * 60 * 1000;
+    vi.setSystemTime(t1);
+    touchAuthActivity(t1);
+    const activeSess = getAuthSession(t1);
+    expect(activeSess).not.toBeNull();
+    expect(getSessionRemainingMs(activeSess, t1)).toBe(SESSION_IDLE_TIMEOUT_MS);
+
+    // Still active until 15 min after last touch (t1 + 15m)
+    const tIdleExpired = t1 + SESSION_IDLE_TIMEOUT_MS;
+    vi.setSystemTime(tIdleExpired);
+    expect(getAuthSession(tIdleExpired)).toBeNull();
+
+    // Hard 4-hour expiry applies even if activity was touched 1 minute before 4h
+    vi.setSystemTime(t0);
+    setAuthSession('tok-hard', 'TL248005', new Date(t0 + SESSION_MAX_DURATION_MS).toISOString());
+    const tNearEnd = t0 + SESSION_MAX_DURATION_MS - 60 * 1000;
+    vi.setSystemTime(tNearEnd);
+    touchAuthActivity(tNearEnd);
+    const nearEndSess = getAuthSession(tNearEnd);
+    expect(nearEndSess).not.toBeNull();
+    expect(getSessionRemainingMs(nearEndSess, tNearEnd)).toBe(60 * 1000);
+
+    const tHardExpired = t0 + SESSION_MAX_DURATION_MS;
+    vi.setSystemTime(tHardExpired);
+    expect(getAuthSession(tHardExpired)).toBeNull();
+
+    vi.useRealTimers();
   });
 });

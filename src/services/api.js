@@ -7,6 +7,12 @@ const memoryFallbackStorage = new Map();
 
 export const AUTH_TOKEN_KEY = 'gse_auth_token';
 export const AUTH_STORE_ID_KEY = 'gse_auth_store_id';
+export const AUTH_EXPIRES_AT_KEY = 'gse_auth_expires_at';
+export const AUTH_LAST_ACTIVITY_KEY = 'gse_auth_last_activity';
+
+export const SESSION_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+export const SESSION_MAX_DURATION_MS = 4 * 60 * 60 * 1000;
+export const SESSION_WARNING_THRESHOLD_MS = 60 * 1000;
 
 export const safeStorageGet = (key) => {
     try {
@@ -42,22 +48,68 @@ export const safeStorageRemove = (key) => {
     }
 };
 
-export const getAuthSession = () => {
-    const token = safeStorageGet(AUTH_TOKEN_KEY);
-    const storeId = safeStorageGet(AUTH_STORE_ID_KEY);
-    if (!token || !storeId) return null;
-    return { token, storeId };
-};
-
-export const setAuthSession = (token, storeId) => {
-    if (!token || !storeId) return;
-    safeStorageSet(AUTH_TOKEN_KEY, token);
-    safeStorageSet(AUTH_STORE_ID_KEY, storeId);
-};
-
 export const clearAuthSession = () => {
     safeStorageRemove(AUTH_TOKEN_KEY);
     safeStorageRemove(AUTH_STORE_ID_KEY);
+    safeStorageRemove(AUTH_EXPIRES_AT_KEY);
+    safeStorageRemove(AUTH_LAST_ACTIVITY_KEY);
+};
+
+export const getSessionRemainingMs = (session, now = Date.now()) => {
+    if (!session?.token || !session?.storeId) return 0;
+    const hardRemaining = session.expiresAt ? session.expiresAt - now : SESSION_MAX_DURATION_MS;
+    const idleRemaining = session.lastActivity
+        ? (session.lastActivity + SESSION_IDLE_TIMEOUT_MS) - now
+        : SESSION_IDLE_TIMEOUT_MS;
+    return Math.max(0, Math.min(hardRemaining, idleRemaining));
+};
+
+export const touchAuthActivity = (now = Date.now()) => {
+    if (!safeStorageGet(AUTH_TOKEN_KEY)) return null;
+    safeStorageSet(AUTH_LAST_ACTIVITY_KEY, String(now));
+    return now;
+};
+
+export const getAuthSession = (now = Date.now()) => {
+    const token = safeStorageGet(AUTH_TOKEN_KEY);
+    const storeId = safeStorageGet(AUTH_STORE_ID_KEY);
+    if (!token || !storeId) return null;
+
+    const rawExpires = safeStorageGet(AUTH_EXPIRES_AT_KEY);
+    let expiresAt = rawExpires ? Number(rawExpires) : NaN;
+    if (!Number.isFinite(expiresAt) || expiresAt <= 0) {
+        expiresAt = now + SESSION_MAX_DURATION_MS;
+        safeStorageSet(AUTH_EXPIRES_AT_KEY, String(expiresAt));
+    }
+
+    const rawLastActivity = safeStorageGet(AUTH_LAST_ACTIVITY_KEY);
+    let lastActivity = rawLastActivity ? Number(rawLastActivity) : NaN;
+    if (!Number.isFinite(lastActivity) || lastActivity <= 0) {
+        lastActivity = now;
+        safeStorageSet(AUTH_LAST_ACTIVITY_KEY, String(lastActivity));
+    }
+
+    if (now >= expiresAt || now - lastActivity >= SESSION_IDLE_TIMEOUT_MS) {
+        clearAuthSession();
+        return null;
+    }
+
+    return { token, storeId, expiresAt, lastActivity };
+};
+
+export const setAuthSession = (token, storeId, expiresAtIso = null) => {
+    if (!token || !storeId) return null;
+    const now = Date.now();
+    const parsedExp = expiresAtIso ? new Date(expiresAtIso).getTime() : NaN;
+    const expiresAt = !Number.isNaN(parsedExp) && parsedExp > now
+        ? parsedExp
+        : now + SESSION_MAX_DURATION_MS;
+
+    safeStorageSet(AUTH_TOKEN_KEY, token);
+    safeStorageSet(AUTH_STORE_ID_KEY, storeId);
+    safeStorageSet(AUTH_EXPIRES_AT_KEY, String(expiresAt));
+    safeStorageSet(AUTH_LAST_ACTIVITY_KEY, String(now));
+    return { token, storeId, expiresAt, lastActivity: now };
 };
 
 const validateApiResult = (result) => {

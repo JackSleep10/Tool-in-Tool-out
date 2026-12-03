@@ -272,8 +272,7 @@ function computeOutstanding(allTx) {
 
 // --- Store ID Auth Helpers ---
 const DEFAULT_ALLOWED_STORE_IDS = ['TL186205', 'TL248005', 'TL248006', 'TL248007', 'TL260005', 'TL260006'];
-const AUTH_TOKEN_TTL_SEC = 21600; // 6 hours (GAS CacheService max)
-const AUTH_SLIDE_AFTER_MS = 3600000; // Refresh session TTL after 1 hour of activity
+const AUTH_TOKEN_TTL_SEC = 14400; // 4 hours hard max session duration
 const AUTH_RATE_LIMIT_MAX = 10;
 const AUTH_RATE_LIMIT_WINDOW_SEC = 60;
 const AUTH_TOKEN_PREFIX = 'auth_tok_';
@@ -330,17 +329,19 @@ function handleAuthLogin(payload) {
 
   var token = Utilities.getUuid() + '-' + Utilities.getUuid();
   var now = Date.now();
+  var expiresAt = now + AUTH_TOKEN_TTL_SEC * 1000;
   if (cache) {
     cache.put(AUTH_TOKEN_PREFIX + token, JSON.stringify({
       store_id: candidate,
-      issued_at: now
+      issued_at: now,
+      expires_at: expiresAt
     }), AUTH_TOKEN_TTL_SEC);
   }
 
   return {
     token: token,
     store_id: candidate,
-    expires_at: new Date(now + AUTH_TOKEN_TTL_SEC * 1000).toISOString()
+    expires_at: new Date(expiresAt).toISOString()
   };
 }
 
@@ -371,14 +372,15 @@ function verifyAuthToken(token) {
     var allowedMap = getAllowedStoreIdsMap();
     if (!allowedMap[parsed.store_id]) return null;
 
-    var now = Date.now();
-    if (now - Number(parsed.issued_at || 0) >= AUTH_SLIDE_AFTER_MS) {
-      cache.put(AUTH_TOKEN_PREFIX + token, JSON.stringify({
-        store_id: parsed.store_id,
-        issued_at: now
-      }), AUTH_TOKEN_TTL_SEC);
+    var expiresAt = Number(parsed.expires_at || (Number(parsed.issued_at || 0) + AUTH_TOKEN_TTL_SEC * 1000));
+    if (Date.now() >= expiresAt) {
+      if (typeof cache.remove === 'function') {
+        cache.remove(AUTH_TOKEN_PREFIX + token);
+      }
+      return null;
     }
-    return { store_id: parsed.store_id };
+
+    return { store_id: parsed.store_id, expires_at: expiresAt };
   } catch (e) {
     return null;
   }
